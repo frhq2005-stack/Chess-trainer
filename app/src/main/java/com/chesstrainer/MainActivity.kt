@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
             } }) { Text("Ideas") }
             OutlinedButton({ scope.launch {
                 explanation = "Thinking..."
-                explanation = runCatching { Explainer { Keys.get(ctx) }.explain(m.fen, m.played, m.best, m.loss) }
+                explanation = runCatching { Explainer(apiKey = { Keys.get(ctx) }).explain(m.fen, m.played, m.best, m.loss) }
                     .getOrElse { "Error: ${it.message}" }
             } }) { Text("Explain") }
             Button({ i++; from = null; feedback = ""; revealed = false; explanation = ""; insight = null }) { Text("Next") }
