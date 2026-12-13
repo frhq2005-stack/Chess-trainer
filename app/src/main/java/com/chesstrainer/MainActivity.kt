@@ -16,7 +16,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.horizontalScroll
@@ -103,10 +105,15 @@ class MainActivity : ComponentActivity() {
     var from by remember { mutableStateOf<String?>(null) }
     var feedback by remember { mutableStateOf("") }
     var revealed by remember { mutableStateOf(false) }
-    var explanation by remember { mutableStateOf("") }
+    var coach by remember { mutableStateOf<CoachExplanation?>(null) }
+    var coachFacts by remember { mutableStateOf<CoachFacts?>(null) }
+    var coachBusy by remember { mutableStateOf(false) }
+    var coachError by remember { mutableStateOf("") }
+    var coachJob by remember { mutableStateOf<Job?>(null) }
     var insight by remember { mutableStateOf<Insight?>(null) }
     var sf by remember { mutableStateOf<Stockfish?>(null) }
-    DisposableEffect(Unit) { onDispose { sf?.close() } }
+    val coachReady = remember { Keys.load(ctx).ready }
+    DisposableEffect(Unit) { onDispose { coachJob?.cancel(); sf?.close() } }
     val m = ms[i % ms.size]
     val marks = buildMap<String, Color> {
         if (revealed) {
@@ -140,27 +147,78 @@ class MainActivity : ComponentActivity() {
                     val e = sf ?: withContext(Dispatchers.IO) { Stockfish(ctx) }.also { sf = it }
                     insight = Insights.compute(e, m.fen); feedback = ""
                 }.onFailure { feedback = "Error: ${it.message}" }
-            } }) { Text("Ideas") }
-            OutlinedButton({ scope.launch {
-                explanation = "Thinking..."
-                explanation = runCatching { Explainer(apiKey = { Keys.get(ctx) }).explain(m.fen, m.played, m.best, m.loss) }
-                    .getOrElse { "Error: ${it.message}" }
-            } }) { Text("Explain") }
-            Button({ i++; from = null; feedback = ""; revealed = false; explanation = ""; insight = null }) { Text("Next") }
+            } }) { Text("Engine lines") }
+            OutlinedButton(enabled = !coachBusy && coachReady, onClick = {
+                coachJob = scope.launch {
+                    coachBusy = true; coach = null; coachFacts = null; coachError = ""
+                    try {
+                        val e = sf ?: withContext(Dispatchers.IO) { Stockfish(ctx) }.also { sf = it }
+                        val facts = Coach.facts(e, m)
+                        coachFacts = facts
+                        val cfg = Keys.load(ctx)
+                        if (!cfg.ready) error("Add an API key in Settings first.")
+                        coach = CoachResponse.parse(LlmClient(cfg).complete(Coach.SYSTEM, Coach.prompt(facts)))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        coachError = "Coach: ${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        coachBusy = false
+                    }
+                }
+            }) { Text(if (coachBusy) "Coaching..." else "Coach") }
+            Button({
+                coachJob?.cancel(); coachJob = null
+                i++; from = null; feedback = ""; revealed = false
+                coach = null; coachFacts = null; coachError = ""; coachBusy = false; insight = null
+            }) { Text("Next") }
         }
-        if (explanation.isNotEmpty()) Card(Modifier.fillMaxWidth()) { Text(explanation, Modifier.padding(14.dp)) }
+        if (!coachReady) Text("Add an LLM API key in Settings to use Coach.", color = MaterialTheme.colorScheme.secondary)
+        if (coachBusy) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text("Checking the engine, then asking the coach...")
+        }
+        if (coachError.isNotEmpty()) Text(coachError, color = MaterialTheme.colorScheme.error)
+        coach?.let { CoachCard(it) }
+        coachFacts?.let { EngineNote(it) }
     }
 }
 
 @Composable fun SettingsScreen() {
     val ctx = LocalContext.current
-    var key by remember { mutableStateOf("") }
+    val initial = remember { Keys.load(ctx) }
+    var provider by remember { mutableStateOf(initial.provider) }
+    var key by remember { mutableStateOf(initial.apiKey) }
+    var model by remember { mutableStateOf(initial.model) }
+    var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var saved by remember { mutableStateOf(false) }
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(key, { key = it; saved = false }, label = { Text("Anthropic API key") }, singleLine = true,
+    val defaults = if (provider == LlmProvider.ANTHROPIC)
+        "claude-sonnet-4-5" to "https://api.anthropic.com"
+    else "gpt-4.1-mini" to "https://api.openai.com/v1"
+    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("LLM coach", style = MaterialTheme.typography.titleMedium)
+        Text("The coach explains reviewed mistakes: the idea behind the best move, what your move allowed, and the plans it ruled out.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LlmProvider.values().forEach { p ->
+                FilterChip(provider == p, {
+                    provider = p; key = ""; model = ""; baseUrl = ""; saved = false
+                }, label = { Text(p.label) })
+            }
+        }
+        OutlinedTextField(key, { key = it; saved = false }, label = { Text("API key") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-        Button({ Keys.set(ctx, key); saved = true }) { Text("Save (encrypted on device)") }
-        if (saved) Text("Saved.")
+        OutlinedTextField(model, { model = it; saved = false }, label = { Text("Model (optional)") },
+            placeholder = { Text(defaults.first) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(baseUrl, { baseUrl = it; saved = false }, label = { Text("Base URL (optional)") },
+            placeholder = { Text(defaults.second) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button({ Keys.save(ctx, LlmSettings(provider, key, model, baseUrl)); saved = true }) {
+            Text("Save (encrypted on device)")
+        }
+        if (saved) Text(if (key.isBlank()) "Saved. Add a key before using Coach." else "Saved. The coach is ready.")
+        HorizontalDivider()
+        Text("Privacy", style = MaterialTheme.typography.titleMedium)
+        Text("Coach sends the position, the Stockfish lines, your move and the engine's best move to the provider you choose. It does not send your games or username. The API key is stored encrypted on this device.")
+        Text("OpenAI-compatible providers: use a base URL that includes the API version, for example https://openrouter.ai/api/v1.", fontSize = 12.sp)
     }
 }
 
