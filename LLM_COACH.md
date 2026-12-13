@@ -41,9 +41,9 @@ Open **Settings** and pick a provider:
 - Model: optional. Defaults to `gpt-4.1-mini`.
 - Base URL: optional. Defaults to `https://api.openai.com/v1`.
 
-This also works with OpenRouter (`https://openrouter.ai/api/v1`), a local
-OpenAI-compatible server, or any other compatible endpoint. The base URL should
-include the API version, as in the examples.
+This also works with OpenRouter (`https://openrouter.ai/api/v1`) or any other
+OpenAI-compatible HTTPS endpoint. The base URL should include the API version, as
+in the examples.
 
 Keys are stored with `EncryptedSharedPreferences` on the device. The app does not
 send the key anywhere except to the provider's API endpoint.
